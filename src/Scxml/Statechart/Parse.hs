@@ -42,11 +42,13 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 
+import Data.ByteString (ByteString)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.Lazy as TL
-import Text.XML (Element, Name (nameLocalName))
-import qualified Text.XML as X
+import qualified Data.Text.Encoding as TE
+import qualified Text.XML.Fast as X
+import Text.XML.Fast.Namespace (NAttribute (..), NElement (..), NNode (..), QName (..))
+import qualified Text.XML.Fast.Namespace as X
 
 import Scxml.Statechart.Model
 
@@ -146,47 +148,41 @@ checkUniqueIds nodes = case dups of
                 [] -> ["the chart root"]
                 ps -> map (\p -> "a child of " ++ T.unpack p) ps)
 
--- | Parse strictly: anything that is not well-formed XML is rejected, so a
--- typo cannot quietly become a different chart.
+-- | Parse strictly: anything that is not well-formed XML, or not
+-- namespace-well-formed, is rejected, so a typo cannot quietly become a
+-- different chart.
 parseXml :: String -> Either String Element
-parseXml src = case X.parseText X.def (TL.pack src) of
-  Right doc -> Right (X.documentRoot doc)
-  Left err ->
-    Left ("document is not well-formed XML: " ++ tidy (unwords (words (show err))))
+parseXml src = do
+  doc <- either (Left . notWellFormed . X.renderError) Right (X.parse (TE.encodeUtf8 (T.pack src)))
+  either (Left . notWellFormed) Right (X.resolve doc)
   where
-    -- xml-conduit prints namespace-qualified Name records and Event
-    -- constructors, which are noise in a compile error.
-    tidy = replace "EventEndElement (" "" . replace ">)" ">"
-         . replace "EventEndDocument" "the end of the document" . tidyNames
-    tidyNames [] = []
-    tidyNames str@(c : cs) = case stripPrefix "Name {nameLocalName = \"" str of
-      Just rest ->
-        let (nm, rest') = break (== '"') rest
-         in case dropWhile (/= '}') rest' of
-              '}' : rest'' -> "<" ++ nm ++ ">" ++ tidyNames rest''
-              _ -> str
-      Nothing -> c : tidyNames cs
-    replace from to = go
-      where
-        go [] = []
-        go str@(c : cs) = case stripPrefix from str of
-          Just rest -> to ++ go rest
-          Nothing -> c : go cs
+    notWellFormed err = "document is not well-formed XML: " ++ err
+
+-- | Elements with namespace prefixes resolved and declarations set apart,
+-- so that names are compared by their local part.
+type Element = NElement
+
+utf8 :: ByteString -> String
+utf8 = T.unpack . TE.decodeUtf8
 
 localName :: Element -> String
-localName = T.unpack . nameLocalName . X.elementName
+localName = utf8 . qnLocal . neName
 
 -- Match attributes by local name only, ignoring namespaces.
 attr :: String -> Element -> Maybe String
 attr k el =
-  T.unpack
-    <$> listToMaybe [v | (n, v) <- Map.toList (X.elementAttributes el), nameLocalName n == T.pack k]
+  utf8 <$> listToMaybe [v | NAttribute n v <- neAttrs el, qnLocal n == TE.encodeUtf8 (T.pack k)]
 
 elChildren :: Element -> [Element]
-elChildren el = [e | X.NodeElement e <- X.elementNodes el]
+elChildren el = [e | NNodeElement e <- neChildren el]
 
+-- | Text and CDATA directly inside the element.
 strContent :: Element -> String
-strContent el = T.unpack (T.concat [t | X.NodeContent t <- X.elementNodes el])
+strContent el = concat [utf8 t | n <- neChildren el, t <- text n]
+  where
+    text (NNodeText t) = [t]
+    text (NNodeCData t) = [t]
+    text _ = []
 
 childrenNamed :: [String] -> Element -> [Element]
 childrenNamed names el = [c | c <- elChildren el, localName c `elem` names]
