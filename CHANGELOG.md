@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Parse SCXML with `fast-xml` instead of `xml-conduit`, which drops the
+  conduit stack and the zlib C library from the dependencies. Charts are read
+  exactly as before, namespaces included. A chart that is not well-formed now
+  reports the line and column of the problem.
+- The Nix dev shell no longer needs zlib.
+
 ## 0.3.0.0 -- 2026-11-13
 
 - **Breaking.** A callback now takes one argument describing the step it runs
